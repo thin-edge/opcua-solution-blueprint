@@ -48,7 +48,7 @@
 # Pump01 becomes a child device named "Pump01" of the thin-edge.io device.
 # `opcua-demo.sh start <device> --connector tedge-dot` pushes this file through Cumulocity
 # configuration management as type `tedge-dot-opcua-pump`, and the library as type
-# `tedge-dot-opcua-demo-pump`. Edit either in the device's Configuration tab and send it again:
+# `tedge-dot-points.opcua.opcua-demo-pump`. Edit either in the device's Configuration tab and send it again:
 # tedge-dot notices the changed file within a few seconds and reloads it. By hand:
 #
 #   mkdir -p /etc/tedge/plugins/ot/points.d/opcua

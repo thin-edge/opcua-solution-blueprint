@@ -50,7 +50,7 @@ TEDGE_DOT_DASHBOARD_MAP='{
 }'
 # Configuration types the tedge-dot variant pushes; each is stored in the configuration repository
 # as <type>-<device-name>.
-TEDGE_DOT_CONFIG_TYPES="tedge-configuration-plugin tedge-dot-opcua-demo-pump tedge-dot-opcua-pump"
+TEDGE_DOT_CONFIG_TYPES="tedge-configuration-plugin tedge-dot-points.opcua.opcua-demo-pump tedge-dot-opcua-pump"
 # Where the connector config lives on the device: tedge-dot reads every *.toml in this directory
 # and reloads by itself when one changes.
 TEDGE_DOT_CONFIG_PATH=/etc/tedge/plugins/ot/opcua-pump.toml
@@ -58,6 +58,12 @@ TEDGE_DOT_CONFIG_PATH=/etc/tedge/plugins/ot/opcua-pump.toml
 # (points_from = ["opcua-demo-pump"]), and tedge-dot looks names up as
 # /etc/tedge/plugins/ot/points.d/<protocol>/<name>.toml. It reloads when the library changes.
 TEDGE_DOT_LIBRARY_PATH=/etc/tedge/plugins/ot/points.d/opcua/opcua-demo-pump.toml
+# The configuration types follow the naming of tedge-dot's OT connectors plugin for Device
+# Management (doc/c8y-connector-files.md in tedge-dot), so its OT connectors tab shows both files:
+# a connector file /etc/tedge/plugins/ot/<name>.toml is tedge-dot-<name>, a point library
+# points.d/<protocol>/<name>.toml is tedge-dot-points.<protocol>.<name>.
+TEDGE_DOT_CONFIG_TYPE=tedge-dot-opcua-pump
+TEDGE_DOT_LIBRARY_TYPE=tedge-dot-points.opcua.opcua-demo-pump
 # The Digital Twin Manager definition of Pump01's parameters, as `tedge-dot describe` renders it
 # from tedge-dot/opcua-pump.toml. Render it again when the config's writable points change.
 TEDGE_DOT_PARAMETERS=opcua-pump-parameters.json
@@ -421,15 +427,25 @@ start_tedge_dot() {
     dir=$(mktemp -d)
     fetch_config tedge-configuration-plugin "$dir/tedge-configuration-plugin.toml"
     added=""
-    for entry in "tedge-dot-opcua-demo-pump $TEDGE_DOT_LIBRARY_PATH point library" \
-                 "tedge-dot-opcua-pump $TEDGE_DOT_CONFIG_PATH connector configuration"; do
+    for entry in "$TEDGE_DOT_LIBRARY_TYPE $TEDGE_DOT_LIBRARY_PATH point library" \
+                 "$TEDGE_DOT_CONFIG_TYPE $TEDGE_DOT_CONFIG_PATH connector configuration"; do
         set -- $entry
         type=$1 path=$2
         shift 2
-        if grep -q "^type *= *[\"']${type}[\"']" "$dir/tedge-configuration-plugin.toml"; then
+        if grep -qF "type = '${type}'" "$dir/tedge-configuration-plugin.toml" \
+            || grep -qF "type = \"${type}\"" "$dir/tedge-configuration-plugin.toml"; then
             echo "The device already manages $type."
             continue
         fi
+        # A point library's entry lets the file plugin create its protocol folder in points.d
+        # (thin-edge.io 2.1), as the OT connectors plugin registers libraries.
+        parent=""
+        case "$type" in
+            tedge-dot-points.*) parent="
+parent_user = 'tedge'
+parent_group = 'tedge'
+parent_mode = 0o755" ;;
+        esac
         cat >>"$dir/tedge-configuration-plugin.toml" <<EOF
 
 # tedge-dot OPC-UA demo: the $* (added by opcua-demo.sh)
@@ -438,7 +454,7 @@ path = '$path'
 type = '$type'
 user = 'tedge'
 group = 'tedge'
-mode = 0o644
+mode = 0o644$parent
 EOF
         added=yes
     done
@@ -447,8 +463,8 @@ EOF
     fi
     # The library first: a config that references a library the device does not have yet is
     # refused until the library arrives.
-    for file in "tedge-dot-opcua-demo-pump points.d/opcua/opcua-demo-pump.toml" \
-                "tedge-dot-opcua-pump opcua-pump.toml"; do
+    for file in "$TEDGE_DOT_LIBRARY_TYPE points.d/opcua/opcua-demo-pump.toml" \
+                "$TEDGE_DOT_CONFIG_TYPE opcua-pump.toml"; do
         set -- $file
         wait_config_type "$1"
         if ! wget -q "${BLUEPRINT_BASE_URL}/tedge-dot/$2" -O "$dir/$1.toml"; then
