@@ -9,7 +9,7 @@
 # and tedge-dot looks it up as <dir>/opcua/opcua-demo-pump.toml in its library search path,
 # first /etc/tedge/plugins/ot/points.d, then /usr/share/tedge-dot/points.d.
 # `opcua-demo.sh start <device> --connector tedge-dot` pushes this file through Cumulocity
-# configuration management as type `tedge-dot-opcua-demo-pump` to
+# configuration management as type `tedge-dot-points.opcua.opcua-demo-pump` to
 # /etc/tedge/plugins/ot/points.d/opcua/opcua-demo-pump.toml. Edit it in the device's
 # Configuration tab and send it again: tedge-dot notices the changed library within a few
 # seconds and reloads every config that references it. By hand:
