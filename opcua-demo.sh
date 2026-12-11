@@ -63,6 +63,9 @@ TEDGE_DOT_LIBRARY_PATH=/etc/tedge/plugins/ot/points.d/opcua/opcua-demo-pump.toml
 # a connector file /etc/tedge/plugins/ot/<name>.toml is tedge-dot-<name>, a point library
 # points.d/<protocol>/<name>.toml is tedge-dot-points.<protocol>.<name>.
 TEDGE_DOT_CONFIG_TYPE=tedge-dot-opcua-pump
+# The device type the point library declares: tedge-dot's ot-registration flow registers Pump01
+# with it, together with c8y_IsDevice and the OT command capabilities.
+TEDGE_DOT_DEVICE_TYPE=opcua-demo-pump
 TEDGE_DOT_LIBRARY_TYPE=tedge-dot-points.opcua.opcua-demo-pump
 # The Digital Twin Manager definition of Pump01's parameters, as `tedge-dot describe` renders it
 # from tedge-dot/opcua-pump.toml. Render it again when the config's writable points change.
@@ -396,6 +399,38 @@ register_tedge_dot_parameters() {
     fi
 }
 
+# Restart tedge-mapper-c8y on the device with a shell command (c8y_Command). The demo device's
+# tedge user may run systemctl through sudo. --no-block lets the command report success before the
+# mapper, which carries that report to Cumulocity, goes down.
+restart_mapper() {
+    echo "Restarting tedge-mapper-c8y on the device (waiting for the operation)..."
+    op=$(c8y operations create -f --device "$(device_id)" \
+        --description "Restart tedge-mapper-c8y (opcua-demo.sh)" \
+        --template "{c8y_Command: {text: 'sudo systemctl restart --no-block tedge-mapper-c8y'}}" \
+        2>$STDERR | jq -r '.id // empty')
+    wait_operation "Restarting tedge-mapper-c8y" "$op" 2m
+    # The mapper takes a few seconds to reconnect and load its flows.
+    sleep 15
+}
+
+# True once Pump01 ($1) carries what tedge-dot's ot-registration flow publishes: the device type
+# and c8y_IsDevice. The mapper's own registration, which a measurement triggers when the flow
+# missed the device, has neither.
+pump_registered() {
+    c8y inventory get --id "$1" 2>$STDERR \
+        | jq -e --arg t "$TEDGE_DOT_DEVICE_TYPE" '.type == $t and has("c8y_IsDevice")' >/dev/null 2>&1
+}
+
+# Wait up to a minute for the flow's registration of Pump01 ($1).
+wait_pump_registered() {
+    tries=0
+    until pump_registered "$1"; do
+        tries=$((tries + 1))
+        [ "$tries" -gt 12 ] && return 1
+        sleep 5
+    done
+}
+
 start_tedge_dot() {
     # The apt package from the community repository: the software name must be the package
     # name, so this entry is shared between demos and not removed by `stop`.
@@ -415,6 +450,12 @@ start_tedge_dot() {
     --software "$TEDGE_DOT_PACKAGE" \
     --version "$TEDGE_DOT_VERSION" 2>$STDERR | jq -r '.id // empty')
     wait_operation "Installing $TEDGE_DOT_PACKAGE" "$op" 10m
+    # The package installs its flows into the c8y mapper and restarts mosquitto
+    # (tedge refresh-bridges) while the mapper subscribes to the flows' topics. A mapper that loses
+    # the broker at that moment does not subscribe again, so the ot-registration flow never sees
+    # Pump01: Pump01 is then registered by the mapper alone, without its type, c8y_IsDevice,
+    # commands and parameters. A restart once the install is done subscribes the flows afresh.
+    restart_mapper
 
     register_tedge_dot_parameters
 
@@ -492,6 +533,15 @@ EOF
         fi
     done
     echo "Pump01 device found with ID: $deviceId"
+    echo "Waiting for tedge-dot's registration of Pump01 (type $TEDGE_DOT_DEVICE_TYPE, c8y_IsDevice)..."
+    if ! wait_pump_registered "$deviceId"; then
+        echo "Pump01 is registered without its type: the mapper's flows missed it. Restarting the mapper once more."
+        restart_mapper
+        if ! wait_pump_registered "$deviceId"; then
+            echo "Warning: Pump01 is still registered without its type, c8y_IsDevice, commands and parameters."
+            echo "         Check 'journalctl -u tedge-mapper-c8y' on the device."
+        fi
+    fi
     wget -q ${BLUEPRINT_BASE_URL}/dashboard/dashboardPumpMO.json -O - \
     | sed "s/###DASHBOARD_DEVICE_ID###/${deviceId}/g" \
     | sed "s/###DEVICE_NAME###/${DEVICE_NAME}/g" \
