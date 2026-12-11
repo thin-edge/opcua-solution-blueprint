@@ -30,11 +30,13 @@ BLUEPRINT_BASE_URL="${BLUEPRINT_BASE_URL:-https://raw.githubusercontent.com/thin
 
 # tedge-dot: the thin-edge.io OT connector (https://github.com/thin-edge/tedge-dot), installed
 # from the thin-edge.io community repository with the apt software type.
-# The C build: from 0.0.20 on it also reads fields of the demo server's custom structure
-# PumpAlarmInfo. TEDGE_DOT_PACKAGE=tedge-dot-rs installs the Rust build, which reads the same.
+# The C build, which also reads fields of the demo server's custom structure PumpAlarmInfo.
+# TEDGE_DOT_PACKAGE=tedge-dot-rs installs the Rust build, which reads the same.
+# The config is written for 0.1.0: the points come from a point library with the server's
+# namespace table, and it uses the grouping option names of 0.0.21 (output = "group", grouping).
 TEDGE_DOT_PACKAGE="${TEDGE_DOT_PACKAGE:-tedge-dot-c}"
-TEDGE_DOT_VERSION="${TEDGE_DOT_VERSION:-0.0.20}"
-# tedge-dot bundles the measurements into groups (see tedge-dot/opcua-pump.toml), so they have
+TEDGE_DOT_VERSION="${TEDGE_DOT_VERSION:-0.1.0}"
+# tedge-dot groups the measurements by type (see tedge-dot/opcua-pump.toml), so they have
 # other fragments than the gateway's device protocol. The Pump Dashboard is adapted when it is
 # deployed: series -> "<fragment> <series>" as tedge-dot publishes it.
 TEDGE_DOT_DASHBOARD_MAP='{
@@ -48,10 +50,14 @@ TEDGE_DOT_DASHBOARD_MAP='{
 }'
 # Configuration types the tedge-dot variant pushes; each is stored in the configuration repository
 # as <type>-<device-name>.
-TEDGE_DOT_CONFIG_TYPES="tedge-configuration-plugin tedge-dot-opcua-pump"
+TEDGE_DOT_CONFIG_TYPES="tedge-configuration-plugin tedge-dot-opcua-demo-pump tedge-dot-opcua-pump"
 # Where the connector config lives on the device: tedge-dot reads every *.toml in this directory
 # and reloads by itself when one changes.
 TEDGE_DOT_CONFIG_PATH=/etc/tedge/plugins/ot/opcua-pump.toml
+# Where the point library lives on the device: the connector config references it by name
+# (points_from = ["opcua-demo-pump"]), and tedge-dot looks names up as
+# /etc/tedge/plugins/ot/points.d/<protocol>/<name>.toml. It reloads when the library changes.
+TEDGE_DOT_LIBRARY_PATH=/etc/tedge/plugins/ot/points.d/opcua/opcua-demo-pump.toml
 # The Digital Twin Manager definition of Pump01's parameters, as `tedge-dot describe` renders it
 # from tedge-dot/opcua-pump.toml. Render it again when the config's writable points change.
 TEDGE_DOT_PARAMETERS=opcua-pump-parameters.json
@@ -257,7 +263,8 @@ send_config_op() {
 send_config() {
     name="$1-$DEVICE_NAME"
     c8y configuration list --name "$name" 2>$STDERR | jq -r '.id // empty' | while read -r old; do
-        c8y configuration delete -f --id "$old" >/dev/null 2>$STDERR
+        # </dev/null: c8y reads a piped stdin as its input and would ignore --id.
+        c8y configuration delete -f --id "$old" </dev/null >/dev/null 2>$STDERR
     done
     if ! cfg=$(retry create_config "$1" "$2" "$name"); then
         echo "Error: cannot upload configuration $name"
@@ -405,34 +412,51 @@ start_tedge_dot() {
 
     register_tedge_dot_parameters
 
-    # The connector config reaches the device through configuration management, so the device
-    # fetches it from Cumulocity:
+    # The connector config and its point library reach the device through configuration
+    # management, so the device fetches them from Cumulocity:
     #   1. the device's list of configuration types (tedge-configuration-plugin) is fetched, the
-    #      connector config is added to it, and the list is sent back;
-    #   2. the connector config itself is sent. tedge-dot notices the new file and loads it.
+    #      types it does not list yet are added to it, and the list is sent back;
+    #   2. the point library is sent, then the connector config that references it. tedge-dot
+    #      notices the new config and loads it with the library's points.
     dir=$(mktemp -d)
     fetch_config tedge-configuration-plugin "$dir/tedge-configuration-plugin.toml"
-    if grep -q "^type *= *[\"']tedge-dot-opcua-pump[\"']" "$dir/tedge-configuration-plugin.toml"; then
-        echo "The device already manages tedge-dot-opcua-pump."
-    else
+    added=""
+    for entry in "tedge-dot-opcua-demo-pump $TEDGE_DOT_LIBRARY_PATH point library" \
+                 "tedge-dot-opcua-pump $TEDGE_DOT_CONFIG_PATH connector configuration"; do
+        set -- $entry
+        type=$1 path=$2
+        shift 2
+        if grep -q "^type *= *[\"']${type}[\"']" "$dir/tedge-configuration-plugin.toml"; then
+            echo "The device already manages $type."
+            continue
+        fi
         cat >>"$dir/tedge-configuration-plugin.toml" <<EOF
 
-# tedge-dot OPC-UA demo: the connector configuration (added by opcua-demo.sh)
+# tedge-dot OPC-UA demo: the $* (added by opcua-demo.sh)
 [[files]]
-path = '$TEDGE_DOT_CONFIG_PATH'
-type = 'tedge-dot-opcua-pump'
+path = '$path'
+type = '$type'
 user = 'tedge'
 group = 'tedge'
 mode = 0o644
 EOF
+        added=yes
+    done
+    if [ -n "$added" ]; then
         send_config tedge-configuration-plugin "$dir/tedge-configuration-plugin.toml"
     fi
-    wait_config_type tedge-dot-opcua-pump
-    if ! wget -q "${BLUEPRINT_BASE_URL}/tedge-dot/opcua-pump.toml" -O "$dir/opcua-pump.toml"; then
-        echo "Error: cannot download ${BLUEPRINT_BASE_URL}/tedge-dot/opcua-pump.toml"
-        exit 1
-    fi
-    send_config tedge-dot-opcua-pump "$dir/opcua-pump.toml"
+    # The library first: a config that references a library the device does not have yet is
+    # refused until the library arrives.
+    for file in "tedge-dot-opcua-demo-pump points.d/opcua/opcua-demo-pump.toml" \
+                "tedge-dot-opcua-pump opcua-pump.toml"; do
+        set -- $file
+        wait_config_type "$1"
+        if ! wget -q "${BLUEPRINT_BASE_URL}/tedge-dot/$2" -O "$dir/$1.toml"; then
+            echo "Error: cannot download ${BLUEPRINT_BASE_URL}/tedge-dot/$2"
+            exit 1
+        fi
+        send_config "$1" "$dir/$1.toml"
+    done
     rm -rf "$dir"
 
     # Pump01 is registered by the connector's flows as a child device of the main device.
@@ -530,7 +554,8 @@ stop_demo() {
     for type in $TEDGE_DOT_CONFIG_TYPES; do
         c8y configuration list --name "$type-$DEVICE_NAME" 2>$STDERR | jq -r '.id // empty' | while read -r cfg; do
             echo "Deleting configuration $type-$DEVICE_NAME..."
-            c8y configuration delete -f --id "$cfg" >/dev/null
+            # </dev/null: c8y reads a piped stdin as its input and would ignore --id.
+            c8y configuration delete -f --id "$cfg" </dev/null >/dev/null
         done
     done
 
