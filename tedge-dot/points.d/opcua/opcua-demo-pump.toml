@@ -1,5 +1,5 @@
 # tedge-dot point library: the data points of the demo pump (Pump01 of
-# https://github.com/thin-edge/opc-ua-demo-server, 0.1.0 and later), for tedge-dot 0.1.0.
+# https://github.com/thin-edge/opc-ua-demo-server, 0.1.0 and later), for tedge-dot 0.1.0 and later.
 #
 # A point library is the point list of one device type, with no connection information in it
 # (tedge-dot contract §3.4). The connector config opcua-pump.toml references it by name:

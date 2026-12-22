@@ -22,7 +22,7 @@
 # The points are not in this file: they are in the point library opcua-demo-pump
 # (points.d/opcua/opcua-demo-pump.toml), the point list of the device type, with the server's
 # namespace table. This file holds only what belongs to this instance: where the server is and
-# how the connector publishes. Written for tedge-dot 0.1.0 (tedge-dot-c or tedge-dot-rs).
+# how the connector publishes. Written for tedge-dot 0.1.0 and later (tedge-dot-c or tedge-dot-rs).
 #
 # The connector publishes the measurements itself, grouped (grouped output, tedge-dot 0.0.18
 # and later). Each point names its measurement type; the fragment defaults to the type, so each
