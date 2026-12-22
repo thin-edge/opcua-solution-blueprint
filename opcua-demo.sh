@@ -32,10 +32,10 @@ BLUEPRINT_BASE_URL="${BLUEPRINT_BASE_URL:-https://raw.githubusercontent.com/thin
 # from the thin-edge.io community repository with the apt software type.
 # The C build, which also reads fields of the demo server's custom structure PumpAlarmInfo.
 # TEDGE_DOT_PACKAGE=tedge-dot-rs installs the Rust build, which reads the same.
-# The config is written for 0.1.0: the points come from a point library with the server's
+# The config needs 0.1.0 or later: the points come from a point library with the server's
 # namespace table, and it uses the grouping option names of 0.0.21 (output = "group", grouping).
 TEDGE_DOT_PACKAGE="${TEDGE_DOT_PACKAGE:-tedge-dot-c}"
-TEDGE_DOT_VERSION="${TEDGE_DOT_VERSION:-0.1.0}"
+TEDGE_DOT_VERSION="${TEDGE_DOT_VERSION:-0.1.1}"
 # tedge-dot groups the measurements by type (see tedge-dot/opcua-pump.toml), so they have
 # other fragments than the gateway's device protocol. The Pump Dashboard is adapted when it is
 # deployed: series -> "<fragment> <series>" as tedge-dot publishes it.
@@ -450,12 +450,9 @@ start_tedge_dot() {
     --software "$TEDGE_DOT_PACKAGE" \
     --version "$TEDGE_DOT_VERSION" 2>$STDERR | jq -r '.id // empty')
     wait_operation "Installing $TEDGE_DOT_PACKAGE" "$op" 10m
-    # The package installs its flows into the c8y mapper and restarts mosquitto
-    # (tedge refresh-bridges) while the mapper subscribes to the flows' topics. A mapper that loses
-    # the broker at that moment does not subscribe again, so the ot-registration flow never sees
-    # Pump01: Pump01 is then registered by the mapper alone, without its type, c8y_IsDevice,
-    # commands and parameters. A restart once the install is done subscribes the flows afresh.
-    restart_mapper
+    # The mapper loads the package's flows by itself. Packages before 0.1.1 restarted mosquitto
+    # during the install, which could leave the flows unsubscribed; the registration check of
+    # Pump01 below restarts the mapper if that happens.
 
     register_tedge_dot_parameters
 
@@ -535,7 +532,7 @@ EOF
     echo "Pump01 device found with ID: $deviceId"
     echo "Waiting for tedge-dot's registration of Pump01 (type $TEDGE_DOT_DEVICE_TYPE, c8y_IsDevice)..."
     if ! wait_pump_registered "$deviceId"; then
-        echo "Pump01 is registered without its type: the mapper's flows missed it. Restarting the mapper once more."
+        echo "Pump01 is registered without its type: the mapper's flows missed it. Restarting the mapper."
         restart_mapper
         if ! wait_pump_registered "$deviceId"; then
             echo "Warning: Pump01 is still registered without its type, c8y_IsDevice, commands and parameters."
